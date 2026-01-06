@@ -1,0 +1,2467 @@
+<!doctype html>
+<html lang="en" class="h-full">
+ <head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LAWAI BUILD Platform</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="/_sdk/data_sdk.js"></script>
+  <script src="/_sdk/element_sdk.js"></script>
+  <style>
+    body {
+      box-sizing: border-box;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+    
+    .stat-card {
+      transition: transform 0.2s, box-shadow 0.2s;
+    }
+    
+    .stat-card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 8px 16px rgba(0,0,0,0.1);
+    }
+    
+    .tab-button {
+      transition: all 0.2s;
+    }
+    
+    .tab-button.active {
+      border-bottom: 3px solid;
+    }
+    
+    .entity-card {
+      transition: all 0.2s;
+      border-left: 4px solid;
+    }
+    
+    .entity-card:hover {
+      box-shadow: 0 4px 12px rgba(0,0,0,0.08);
+    }
+    
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.25rem 0.75rem;
+      border-radius: 9999px;
+      font-size: 0.875rem;
+      font-weight: 500;
+    }
+    
+    .loading-spinner {
+      border: 3px solid rgba(255,255,255,0.3);
+      border-top-color: white;
+      border-radius: 50%;
+      width: 20px;
+      height: 20px;
+      animation: spin 0.8s linear infinite;
+    }
+    
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+    
+    .modal-backdrop {
+      backdrop-filter: blur(4px);
+    }
+    
+    .credit-option {
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    
+    .credit-option:hover {
+      transform: translateY(-2px);
+    }
+    
+    .credit-option.selected {
+      box-shadow: 0 0 0 3px;
+    }
+
+    .login-container {
+      min-height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .product-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 1rem;
+    }
+  </style>
+  <style>@view-transition { navigation: auto; }</style>
+ </head>
+ <body class="h-full">
+  <div id="app" class="h-full w-full"></div>
+  <script>
+    const defaultConfig = {
+      platform_title: "LAWAI BUILD PLATFORM",
+      platform_tagline: "Cement Ordering & Logistics OS",
+      overview_label: "Platform Overview",
+      activity_label: "Recent Activity",
+      primary_color: "#0369a1",
+      surface_color: "#ffffff",
+      text_color: "#1e293b",
+      action_color: "#0284c7",
+      secondary_action_color: "#64748b",
+      font_family: "Inter",
+      font_size: 16
+    };
+
+    const ORDER_MINIMUMS = {
+      manufacturer: 1000,
+      agent: 100,
+      sub_agent: 10
+    };
+
+    const CREDIT_OPTIONS = [
+      { id: 'credit_70', label: '70% Upfront + 30% Credit (10 days) - Get Discount + VIP', upfront: 70, days: 10, benefit: 'discount_vip' },
+      { id: 'credit_50', label: '50% Upfront + 50% Credit (14 days)', upfront: 50, days: 14, benefit: 'none' },
+      { id: 'credit_30', label: '30% Upfront + 70% Credit (Close Follow-up)', upfront: 30, days: 30, benefit: 'followup' }
+    ];
+
+    let allRecords = [];
+    let currentView = 'dashboard';
+    let currentModal = null;
+    let isLoading = false;
+    let currentUser = null;
+    let isLoggedIn = false;
+    let showRegistration = false;
+
+    const dataHandler = {
+      onDataChanged(data) {
+        allRecords = data;
+        renderApp();
+      }
+    };
+
+    async function onConfigChange(config) {
+      const baseFont = config.font_size || defaultConfig.font_size;
+      const customFont = config.font_family || defaultConfig.font_family;
+      const baseFontStack = '-apple-system, BlinkMacSystemFont, sans-serif';
+      
+      document.body.style.fontFamily = `${customFont}, ${baseFontStack}`;
+      document.body.style.fontSize = `${baseFont}px`;
+      document.body.style.color = config.text_color || defaultConfig.text_color;
+      
+      renderApp();
+    }
+
+    function calculateAdminCommission(orderAmount) {
+      return orderAmount * 0.03;
+    }
+
+    function calculateLatePenalty(remainingAmount, daysLate) {
+      if (daysLate <= 0) return 0;
+      const monthsLate = Math.ceil(daysLate / 30);
+      return remainingAmount * 0.001 * 4 * monthsLate;
+    }
+
+    function getDaysBetween(date1, date2) {
+      const d1 = new Date(date1);
+      const d2 = new Date(date2);
+      return Math.floor((d2 - d1) / (1000 * 60 * 60 * 24));
+    }
+
+    function attemptLogin(username, password) {
+      // Check for admin with secure password comparison
+      const adminUser = allRecords.find(r => r.entity_type === 'admin' && r.username === username);
+      if (adminUser && adminUser.password === password) {
+        currentUser = { role: 'admin', id: adminUser.id, name: 'Admin', username: username, data: adminUser };
+        isLoggedIn = true;
+        return true;
+      }
+
+      // Find user in records
+      const user = allRecords.find(r => 
+        r.username === username && 
+        r.password === password && 
+        (r.entity_type === 'manufacturer' || r.entity_type === 'agent' || 
+         r.entity_type === 'sub_agent' || r.entity_type === 'buyer' || 
+         r.entity_type === 'truck_owner')
+      );
+
+      if (user) {
+        currentUser = { 
+          role: user.entity_type, 
+          id: user.id, 
+          name: user.name,
+          username: user.username,
+          data: user
+        };
+        isLoggedIn = true;
+        return true;
+      }
+
+      return false;
+    }
+
+    function logout() {
+      currentUser = null;
+      isLoggedIn = false;
+      showRegistration = false;
+      currentView = 'dashboard';
+      renderApp();
+    }
+
+    function renderLoginPage() {
+      const config = window.elementSdk?.config || defaultConfig;
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const surfaceColor = config.surface_color || defaultConfig.surface_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const actionColor = config.action_color || defaultConfig.action_color;
+      const secondaryActionColor = config.secondary_action_color || defaultConfig.secondary_action_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+
+      if (showRegistration) {
+        return renderCustomerRegistration();
+      }
+
+      return `
+        <div class="login-container w-full" style="background: linear-gradient(135deg, ${primaryColor}20 0%, ${primaryColor}05 100%);">
+          <div class="w-full max-w-md mx-4">
+            <div class="text-center mb-8">
+              <h1 class="font-bold mb-2" style="color: ${primaryColor}; font-size: ${baseFont * 2.5}px;">${config.platform_title || defaultConfig.platform_title}</h1>
+              <p style="color: ${textColor}80; font-size: ${baseFont * 1.0625}px;">${config.platform_tagline || defaultConfig.platform_tagline}</p>
+            </div>
+
+            <div class="p-8 rounded-2xl" style="background: ${surfaceColor}; box-shadow: 0 10px 40px rgba(0,0,0,0.1);">
+              <h2 class="font-bold mb-6 text-center" style="color: ${textColor}; font-size: ${baseFont * 1.5}px;">🔐 Login</h2>
+              
+              <form id="loginForm" onsubmit="handleLogin(event)" class="space-y-4">
+                <div>
+                  <label for="loginUsername" class="block mb-2 font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.9375}px;">
+                    Username
+                  </label>
+                  <input 
+                    type="text"
+                    id="loginUsername"
+                    name="username"
+                    required
+                    autocomplete="username"
+                    class="w-full px-4 py-3 rounded-lg border-2 transition-all focus:outline-none"
+                    style="background: ${surfaceColor}; border-color: ${primaryColor}30; color: ${textColor}; font-size: ${baseFont * 0.9375}px;"
+                    placeholder="Enter username"
+                  />
+                </div>
+
+                <div>
+                  <label for="loginPassword" class="block mb-2 font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.9375}px;">
+                    Password
+                  </label>
+                  <input 
+                    type="password"
+                    id="loginPassword"
+                    name="password"
+                    required
+                    autocomplete="current-password"
+                    class="w-full px-4 py-3 rounded-lg border-2 transition-all focus:outline-none"
+                    style="background: ${surfaceColor}; border-color: ${primaryColor}30; color: ${textColor}; font-size: ${baseFont * 0.9375}px;"
+                    placeholder="Enter password"
+                  />
+                </div>
+
+                <div id="loginError" class="hidden p-3 rounded-lg" style="background: #fee2e2; border-left: 4px solid #ef4444;">
+                  <p style="color: #991b1b; font-size: ${baseFont * 0.875}px;">Invalid username or password</p>
+                </div>
+
+                <button 
+                  type="submit"
+                  class="w-full px-6 py-3 rounded-lg font-medium transition-all flex items-center justify-center gap-2"
+                  style="background: ${actionColor}; color: white; font-size: ${baseFont * 1.0625}px;"
+                  ${isLoading ? 'disabled style="opacity: 0.7;"' : ''}
+                >
+                  ${isLoading ? '<div class="loading-spinner"></div>' : '🔓 Login'}
+                </button>
+              </form>
+
+              <div class="mt-6 pt-6 border-t" style="border-color: ${primaryColor}20;">
+                <button 
+                  onclick="showRegistration = true; renderApp();"
+                  class="w-full px-6 py-3 rounded-lg font-medium transition-all"
+                  style="background: ${secondaryActionColor}20; color: ${secondaryActionColor}; font-size: ${baseFont * 0.9375}px;"
+                >
+                  📝 New Customer? Register Here
+                </button>
+              </div>
+            </div>
+
+            <p class="text-center mt-6" style="color: ${textColor}70; font-size: ${baseFont * 0.875}px;">
+              For sellers, truck owners, and admin access, please login with your credentials
+            </p>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderCustomerRegistration() {
+      const config = window.elementSdk?.config || defaultConfig;
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const surfaceColor = config.surface_color || defaultConfig.surface_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const actionColor = config.action_color || defaultConfig.action_color;
+      const secondaryActionColor = config.secondary_action_color || defaultConfig.secondary_action_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+
+      return `
+        <div class="login-container w-full" style="background: linear-gradient(135deg, ${primaryColor}20 0%, ${primaryColor}05 100%);">
+          <div class="w-full max-w-2xl mx-4">
+            <div class="text-center mb-6">
+              <h1 class="font-bold mb-2" style="color: ${primaryColor}; font-size: ${baseFont * 2}px;">📝 New Customer Registration</h1>
+              <p style="color: ${textColor}80; font-size: ${baseFont * 0.9375}px;">Create your account to start ordering</p>
+            </div>
+
+            <div class="p-8 rounded-2xl" style="background: ${surfaceColor}; box-shadow: 0 10px 40px rgba(0,0,0,0.1); max-height: 80%; overflow-y: auto;">
+              <form id="registrationForm" onsubmit="handleCustomerRegistration(event)" class="space-y-4">
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label for="regName" class="block mb-2 font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.875}px;">Full Name *</label>
+                    <input type="text" id="regName" name="name" required class="w-full px-4 py-2 rounded-lg border-2" style="border-color: ${primaryColor}30; font-size: ${baseFont * 0.875}px;" placeholder="Your full name" />
+                  </div>
+                  <div>
+                    <label for="regUsername" class="block mb-2 font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.875}px;">Username *</label>
+                    <input type="text" id="regUsername" name="username" required autocomplete="off" class="w-full px-4 py-2 rounded-lg border-2" style="border-color: ${primaryColor}30; font-size: ${baseFont * 0.875}px;" placeholder="Choose username" />
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label for="regPassword" class="block mb-2 font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.875}px;">Password *</label>
+                    <input type="password" id="regPassword" name="password" required autocomplete="new-password" class="w-full px-4 py-2 rounded-lg border-2" style="border-color: ${primaryColor}30; font-size: ${baseFont * 0.875}px;" placeholder="Create password" />
+                  </div>
+                  <div>
+                    <label for="regContact" class="block mb-2 font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.875}px;">Phone Number *</label>
+                    <input type="tel" id="regContact" name="contact" required class="w-full px-4 py-2 rounded-lg border-2" style="border-color: ${primaryColor}30; font-size: ${baseFont * 0.875}px;" placeholder="+255..." />
+                  </div>
+                </div>
+
+                <div>
+                  <label for="regLocation" class="block mb-2 font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.875}px;">Delivery Location *</label>
+                  <input type="text" id="regLocation" name="location" required class="w-full px-4 py-2 rounded-lg border-2" style="border-color: ${primaryColor}30; font-size: ${baseFont * 0.875}px;" placeholder="City, Region" />
+                </div>
+
+                <div>
+                  <label for="regNida" class="block mb-2 font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.875}px;">NIDA Number *</label>
+                  <input type="text" id="regNida" name="nida_number" required class="w-full px-4 py-2 rounded-lg border-2" style="border-color: ${primaryColor}30; font-size: ${baseFont * 0.875}px;" placeholder="Your NIDA number" />
+                  <p style="color: ${textColor}70; font-size: ${baseFont * 0.75}px; margin-top: 0.25rem;">🔒 Secure - Only admin can see</p>
+                </div>
+
+                <div id="regError" class="hidden p-3 rounded-lg" style="background: #fee2e2; border-left: 4px solid #ef4444;">
+                  <p id="regErrorMsg" style="color: #991b1b; font-size: ${baseFont * 0.875}px;"></p>
+                </div>
+
+                <div class="flex gap-3 pt-4">
+                  <button 
+                    type="button"
+                    onclick="showRegistration = false; renderApp();"
+                    class="flex-1 px-6 py-3 rounded-lg font-medium transition-all"
+                    style="background: ${secondaryActionColor}20; color: ${secondaryActionColor}; font-size: ${baseFont * 0.9375}px;"
+                  >
+                    ���� Back to Login
+                  </button>
+                  <button 
+                    type="submit"
+                    class="flex-1 px-6 py-3 rounded-lg font-medium transition-all flex items-center justify-center gap-2"
+                    style="background: ${actionColor}; color: white; font-size: ${baseFont * 0.9375}px;"
+                    ${isLoading ? 'disabled style="opacity: 0.7;"' : ''}
+                  >
+                    ${isLoading ? '<div class="loading-spinner"></div>' : '✓ Register'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    async function handleCustomerRegistration(event) {
+      event.preventDefault();
+      
+      if (allRecords.length >= 999) {
+        showRegistrationError('Maximum limit reached. Please contact admin.');
+        return;
+      }
+      
+      const formData = new FormData(event.target);
+      const data = Object.fromEntries(formData.entries());
+      
+      const existingUser = allRecords.find(r => r.username === data.username);
+      if (existingUser) {
+        showRegistrationError('Username already exists. Please choose another.');
+        return;
+      }
+      
+      const record = {
+        id: `buyer_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+        type: 'entity',
+        entity_type: 'buyer',
+        name: data.name,
+        username: data.username,
+        password: data.password,
+        contact: data.contact,
+        location: data.location,
+        nida_number: data.nida_number,
+        status: 'active',
+        registered_by: '',
+        registered_by_type: 'self',
+        total_orders: 0,
+        completed_orders: 0,
+        is_vip: false,
+        credit_percentage: 0,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
+      };
+      
+      isLoading = true;
+      renderApp();
+      
+      const result = await window.dataSdk.create(record);
+      
+      isLoading = false;
+      
+      if (result.isOk) {
+        showRegistration = false;
+        showInlineMessage('Registration successful! Please login with your credentials.', 'success');
+        renderApp();
+      } else {
+        showRegistrationError(`Registration failed: ${result.error.message}`);
+        renderApp();
+      }
+    }
+
+    function showRegistrationError(message) {
+      const errorDiv = document.getElementById('regError');
+      const errorMsg = document.getElementById('regErrorMsg');
+      if (errorDiv && errorMsg) {
+        errorMsg.textContent = message;
+        errorDiv.classList.remove('hidden');
+      }
+    }
+
+    function handleLogin(event) {
+      event.preventDefault();
+      
+      const username = document.getElementById('loginUsername').value;
+      const password = document.getElementById('loginPassword').value;
+      
+      if (attemptLogin(username, password)) {
+        const errorDiv = document.getElementById('loginError');
+        if (errorDiv) errorDiv.classList.add('hidden');
+        renderApp();
+      } else {
+        const errorDiv = document.getElementById('loginError');
+        if (errorDiv) errorDiv.classList.remove('hidden');
+      }
+    }
+
+    function renderApp() {
+      const config = window.elementSdk?.config || defaultConfig;
+      const app = document.getElementById('app');
+
+      if (!isLoggedIn) {
+        app.innerHTML = renderLoginPage();
+        return;
+      }
+      
+      const manufacturers = allRecords.filter(r => r.entity_type === 'manufacturer');
+      const agents = allRecords.filter(r => r.entity_type === 'agent');
+      const subAgents = allRecords.filter(r => r.entity_type === 'sub_agent');
+      const truckOwners = allRecords.filter(r => r.entity_type === 'truck_owner');
+      const buyers = allRecords.filter(r => r.entity_type === 'buyer');
+      const orders = allRecords.filter(r => r.type === 'order');
+      const payments = allRecords.filter(r => r.type === 'payment');
+      const priceRequests = allRecords.filter(r => r.type === 'price_request' && r.status === 'pending');
+      const products = allRecords.filter(r => r.type === 'product');
+      
+      const pendingOrders = orders.filter(o => !o.admin_approved || !o.seller_approved);
+      const activeOrders = orders.filter(o => o.admin_approved && o.seller_approved && o.delivery_status !== 'delivered');
+      const pendingPayments = payments.filter(p => !p.payment_approved);
+      const creditOrders = orders.filter(o => o.payment_type === 'credit' && o.remaining_amount > 0);
+      
+      const totalCommission = orders.filter(o => o.admin_approved).reduce((sum, o) => sum + (o.admin_commission || 0), 0);
+      
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const surfaceColor = config.surface_color || defaultConfig.surface_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const actionColor = config.action_color || defaultConfig.action_color;
+      const secondaryActionColor = config.secondary_action_color || defaultConfig.secondary_action_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+      
+      app.innerHTML = `
+        <div class="h-full w-full flex flex-col" style="background: linear-gradient(135deg, ${primaryColor}15 0%, ${primaryColor}05 100%);">
+          <header class="w-full" style="background: ${primaryColor}; color: white; box-shadow: 0 2px 8px rgba(0,0,0,0.1);">
+            <div class="px-6 py-4">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h1 class="font-bold" style="font-size: ${baseFont * 1.5}px;">${config.platform_title || defaultConfig.platform_title}</h1>
+                  <p class="opacity-90" style="font-size: ${baseFont * 0.875}px; margin-top: 0.25rem;">${config.platform_tagline || defaultConfig.platform_tagline}</p>
+                </div>
+                <div class="flex items-center gap-3">
+                  <div class="px-4 py-2 rounded-lg" style="background: rgba(255,255,255,0.2);">
+                    <span style="font-size: ${baseFont * 0.875}px;">👤 ${currentUser.name} (${currentUser.role})</span>
+                  </div>
+                  ${currentUser.role === 'admin' ? `
+                    <div class="px-4 py-2 rounded-lg" style="background: rgba(255,255,255,0.2);">
+                      <span style="font-size: ${baseFont * 0.875}px;">💰 Commission: $${totalCommission.toFixed(2)}</span>
+                    </div>
+                  ` : ''}
+                  <button 
+                    onclick="logout()"
+                    class="px-4 py-2 rounded-lg font-medium transition-all"
+                    style="background: rgba(255,255,255,0.2); font-size: ${baseFont * 0.875}px;"
+                  >
+                    🚪 Logout
+                  </button>
+                </div>
+              </div>
+            </div>
+          </header>
+
+          <nav class="w-full" style="background: ${surfaceColor}; border-bottom: 2px solid ${primaryColor}20;">
+            <div class="px-6 flex gap-2 overflow-x-auto">
+              ${renderNavTabs(currentUser.role, config)}
+            </div>
+          </nav>
+
+          <main class="flex-1 w-full overflow-auto">
+            <div class="px-6 py-6">
+              ${renderCurrentView(config, manufacturers, agents, subAgents, buyers, orders, payments, priceRequests, pendingPayments, pendingOrders, activeOrders, creditOrders, products, totalCommission, truckOwners)}
+            </div>
+          </main>
+        </div>
+
+        ${currentModal ? renderModal(config) : ''}
+      `;
+    }
+
+    function renderNavTabs(userRole, config) {
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+
+      let tabs = [];
+
+      if (userRole === 'admin') {
+        tabs = ['dashboard', 'manufacturers', 'agents', 'sub_agents', 'truck_owners', 'buyers', 'products', 'orders', 'payments'];
+      } else if (userRole === 'manufacturer' || userRole === 'agent' || userRole === 'sub_agent') {
+        tabs = ['dashboard', 'my_products', 'my_customers', 'orders'];
+      } else if (userRole === 'buyer') {
+        tabs = ['dashboard', 'browse_products', 'my_orders'];
+      } else if (userRole === 'truck_owner') {
+        tabs = ['dashboard', 'delivery_requests'];
+      }
+
+      return tabs.map(view => `
+        <button 
+          class="tab-button px-4 py-3 whitespace-nowrap ${currentView === view ? 'active' : ''}"
+          style="color: ${currentView === view ? primaryColor : textColor}; border-bottom-color: ${primaryColor}; font-size: ${baseFont * 0.9375}px; font-weight: 500;"
+          onclick="switchView('${view}')"
+        >
+          ${view === 'dashboard' ? '📊 Dashboard' : 
+            view === 'manufacturers' ? '🏭 Manufacturers' :
+            view === 'agents' ? '👔 Agents' :
+            view === 'sub_agents' ? '👥 Sub-Agents' :
+            view === 'truck_owners' ? '🚚 Truck Owners' :
+            view === 'buyers' ? '���� Buyers' :
+            view === 'products' ? '📦 All Products' :
+            view === 'my_products' ? '📦 My Products' :
+            view === 'browse_products' ? '🛍️ Browse Products' :
+            view === 'orders' ? '📋 Orders' :
+            view === 'my_orders' ? '📋 My Orders' :
+            view === 'payments' ? '💳 Payments' :
+            view === 'my_customers' ? '👥 My Customers' :
+            view === 'delivery_requests' ? '🚚 Deliveries' : 'Dashboard'}
+        </button>
+      `).join('');
+    }
+
+    function renderCurrentView(config, manufacturers, agents, subAgents, buyers, orders, payments, priceRequests, pendingPayments, pendingOrders, activeOrders, creditOrders, products, totalCommission, truckOwners) {
+      switch(currentView) {
+        case 'dashboard':
+          return renderDashboard(config, manufacturers, agents, subAgents, buyers, orders, payments, activeOrders, creditOrders, totalCommission);
+        case 'manufacturers':
+          return renderEntities(config, manufacturers, 'manufacturer', 'Manufacturer');
+        case 'agents':
+          return renderEntities(config, agents, 'agent', 'Agent');
+        case 'sub_agents':
+          return renderEntities(config, subAgents, 'sub_agent', 'Sub-Agent');
+        case 'truck_owners':
+          return renderTruckOwners(config, truckOwners);
+        case 'buyers':
+          return renderBuyers(config, buyers);
+        case 'my_customers':
+          return renderMyCustomers(config, buyers);
+        case 'my_products':
+          return renderMyProducts(config, products);
+        case 'browse_products':
+          return renderBrowseProducts(config, products);
+        case 'products':
+          return renderProducts(config, products, manufacturers, agents, subAgents);
+        case 'orders':
+          return renderOrders(config, orders);
+        case 'my_orders':
+          return renderMyOrders(config, orders);
+        case 'payments':
+          return renderPayments(config, payments);
+        case 'delivery_requests':
+          return renderDeliveryRequests(config, orders);
+        default:
+          return '<p>View not found</p>';
+      }
+    }
+
+    function renderDashboard(config, manufacturers, agents, subAgents, buyers, orders, payments, activeOrders, creditOrders, totalCommission) {
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const surfaceColor = config.surface_color || defaultConfig.surface_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const actionColor = config.action_color || defaultConfig.action_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+
+      let userStats = '';
+      if (currentUser.role === 'buyer') {
+        const myOrders = orders.filter(o => o.buyer_id === currentUser.id);
+        const myCredit = myOrders.reduce((sum, o) => sum + (o.remaining_amount || 0), 0);
+        userStats = `
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
+            <div class="stat-card p-6 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 8px rgba(0,0,0,0.06);">
+              <div class="flex items-center justify-between mb-3">
+                <span style="font-size: ${baseFont * 2}px;">📦</span>
+                <div class="px-3 py-1 rounded-full" style="background: ${actionColor}20; color: ${actionColor}; font-size: ${baseFont * 1.25}px; font-weight: 700;">
+                  ${myOrders.length}
+                </div>
+              </div>
+              <p style="color: ${textColor}; font-size: ${baseFont * 0.9375}px; font-weight: 500;">My Total Orders</p>
+            </div>
+            <div class="stat-card p-6 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 8px rgba(0,0,0,0.06);">
+              <div class="flex items-center justify-between mb-3">
+                <span style="font-size: ${baseFont * 2}px;">💳</span>
+                <div class="px-3 py-1 rounded-full" style="background: ${myCredit > 0 ? '#ef4444' : '#10b981'}20; color: ${myCredit > 0 ? '#ef4444' : '#10b981'}; font-size: ${baseFont * 1.25}px; font-weight: 700;">
+                  $${myCredit.toFixed(2)}
+                </div>
+              </div>
+              <p style="color: ${textColor}; font-size: ${baseFont * 0.9375}px; font-weight: 500;">Credit Balance</p>
+            </div>
+            <div class="stat-card p-6 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 8px rgba(0,0,0,0.06);">
+              <div class="flex items-center justify-between mb-3">
+                <span style="font-size: ${baseFont * 2}px;">${currentUser.data?.is_vip ? '⭐' : '👤'}</span>
+                <div class="px-3 py-1 rounded-full" style="background: #8b5cf620; color: #8b5cf6; font-size: ${baseFont * 1.0625}px; font-weight: 600;">
+                  ${currentUser.data?.is_vip ? 'VIP' : 'Regular'}
+                </div>
+              </div>
+              <p style="color: ${textColor}; font-size: ${baseFont * 0.9375}px; font-weight: 500;">Account Status</p>
+            </div>
+          </div>
+        `;
+      } else if (currentUser.role === 'manufacturer' || currentUser.role === 'agent' || currentUser.role === 'sub_agent') {
+        const myCustomers = buyers.filter(b => b.registered_by === currentUser.id);
+        const myOrders = orders.filter(o => o.seller_id === currentUser.id);
+        const myRevenue = myOrders.reduce((sum, o) => sum + (o.paid_amount || 0), 0);
+        const myProducts = allRecords.filter(r => r.type === 'product' && r.seller_id === currentUser.id);
+        userStats = `
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-8">
+            <div class="stat-card p-6 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 8px rgba(0,0,0,0.06);">
+              <div class="flex items-center justify-between mb-3">
+                <span style="font-size: ${baseFont * 2}px;">📦</span>
+                <div class="px-3 py-1 rounded-full" style="background: ${actionColor}20; color: ${actionColor}; font-size: ${baseFont * 1.25}px; font-weight: 700;">
+                  ${myProducts.length}
+                </div>
+              </div>
+              <p style="color: ${textColor}; font-size: ${baseFont * 0.9375}px; font-weight: 500;">My Products</p>
+            </div>
+            <div class="stat-card p-6 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 8px rgba(0,0,0,0.06);">
+              <div class="flex items-center justify-between mb-3">
+                <span style="font-size: ${baseFont * 2}px;">👥</span>
+                <div class="px-3 py-1 rounded-full" style="background: #8b5cf620; color: #8b5cf6; font-size: ${baseFont * 1.25}px; font-weight: 700;">
+                  ${myCustomers.length}
+                </div>
+              </div>
+              <p style="color: ${textColor}; font-size: ${baseFont * 0.9375}px; font-weight: 500;">My Customers</p>
+            </div>
+            <div class="stat-card p-6 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 8px rgba(0,0,0,0.06);">
+              <div class="flex items-center justify-between mb-3">
+                <span style="font-size: ${baseFont * 2}px;">📋</span>
+                <div class="px-3 py-1 rounded-full" style="background: #f59e0b20; color: #f59e0b; font-size: ${baseFont * 1.25}px; font-weight: 700;">
+                  ${myOrders.length}
+                </div>
+              </div>
+              <p style="color: ${textColor}; font-size: ${baseFont * 0.9375}px; font-weight: 500;">Total Orders</p>
+            </div>
+            <div class="stat-card p-6 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 8px rgba(0,0,0,0.06);">
+              <div class="flex items-center justify-between mb-3">
+                <span style="font-size: ${baseFont * 2}px;">��</span>
+                <div class="px-3 py-1 rounded-full" style="background: #10b98120; color: #10b981; font-size: ${baseFont * 1.25}px; font-weight: 700;">
+                  $${myRevenue.toFixed(2)}
+                </div>
+              </div>
+              <p style="color: ${textColor}; font-size: ${baseFont * 0.9375}px; font-weight: 500;">Total Revenue</p>
+            </div>
+          </div>
+        `;
+      }
+      
+      return `
+        <div class="max-w-7xl mx-auto">
+          <h2 class="font-bold mb-6" style="color: ${textColor}; font-size: ${baseFont * 1.75}px;">${config.overview_label || defaultConfig.overview_label}</h2>
+          ${userStats}
+          
+          ${currentUser.role === 'admin' ? `
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+            ${[
+              { label: 'Total Commission', value: `$${totalCommission.toFixed(2)}`, icon: '💰', color: '#10b981' },
+              { label: 'Total Orders', value: orders.length, icon: '📦', color: actionColor },
+              { label: 'Total Buyers', value: buyers.length, icon: '🛒', color: '#8b5cf6' },
+              { label: 'Total Sellers', value: manufacturers.length + agents.length + subAgents.length, icon: '🏢', color: '#f59e0b' }
+            ].map(stat => `
+              <div class="stat-card p-6 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 8px rgba(0,0,0,0.06);">
+                <div class="flex items-center justify-between mb-3">
+                  <span style="font-size: ${baseFont * 2}px;">${stat.icon}</span>
+                  <div class="px-3 py-1 rounded-full" style="background: ${stat.color}20; color: ${stat.color}; font-size: ${baseFont * 1.25}px; font-weight: 700;">
+                    ${stat.value}
+                  </div>
+                </div>
+                <p style="color: ${textColor}; font-size: ${baseFont * 0.9375}px; font-weight: 500;">${stat.label}</p>
+              </div>
+            `).join('')}
+          </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    function renderMyProducts(config, allProducts) {
+      const products = allProducts.filter(p => p.seller_id === currentUser.id);
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const surfaceColor = config.surface_color || defaultConfig.surface_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const actionColor = config.action_color || defaultConfig.action_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+
+      return `
+        <div class="max-w-6xl mx-auto">
+          <div class="flex items-center justify-between mb-6">
+            <h2 class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.75}px;">My Products (${products.length})</h2>
+            <button 
+              onclick="addSellerProduct()"
+              class="px-6 py-3 rounded-lg font-medium transition-all hover:shadow-md"
+              style="background: ${actionColor}; color: white; font-size: ${baseFont * 0.9375}px;"
+            >
+              + Add Product
+            </button>
+          </div>
+
+          ${products.length === 0 ? `
+            <div class="text-center py-16">
+              <p style="color: ${textColor}80; font-size: ${baseFont * 1.125}px; margin-bottom: 1.5rem;">No products added yet</p>
+            </div>
+          ` : `
+            <div class="product-grid">
+              ${products.map(product => `
+                <div class="entity-card p-5 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 6px rgba(0,0,0,0.06); border-left-color: ${actionColor};">
+                  <div class="mb-3">
+                    <h3 class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">${product.product_brand}</h3>
+                    <p style="color: ${textColor}90; font-size: ${baseFont * 0.875}px; margin-top: 0.25rem;">${product.product_name}</p>
+                    ${product.product_grade ? `<p style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px;">Grade: ${product.product_grade}</p>` : ''}
+                  </div>
+                  
+                  <div class="space-y-2 mb-3">
+                    <div class="flex justify-between items-center p-2 rounded" style="background: ${primaryColor}10;">
+                      <span style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px;">Price/Bag</span>
+                      <span class="font-bold" style="color: ${actionColor}; font-size: ${baseFont * 1.0625}px;">$${product.price_per_unit}</span>
+                    </div>
+                    <div class="flex justify-between items-center p-2 rounded" style="background: ${primaryColor}10;">
+                      <span style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px;">Min. Order</span>
+                      <span class="font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.9375}px;">${product.minimum_order} bags</span>
+                    </div>
+                    <div class="flex justify-between items-center p-2 rounded" style="background: ${primaryColor}10;">
+                      <span style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px;">Payment</span>
+                      <span class="font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.9375}px;">${product.payment_method || 'Bank'}</span>
+                    </div>
+                    ${product.payment_number ? `
+                      <div class="flex justify-between items-center p-2 rounded" style="background: ${primaryColor}10;">
+                        <span style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px;">Payment #</span>
+                        <span class="font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.875}px;">${product.payment_number}</span>
+                      </div>
+                    ` : ''}
+                  </div>
+
+                  <button 
+                    onclick="editProduct('${product.id}')"
+                    class="w-full px-4 py-2 rounded-lg font-medium transition-all"
+                    style="background: ${actionColor}20; color: ${actionColor}; font-size: ${baseFont * 0.875}px;"
+                  >
+                    ✏️ Edit Product
+                  </button>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function renderBrowseProducts(config, products) {
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const surfaceColor = config.surface_color || defaultConfig.surface_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const actionColor = config.action_color || defaultConfig.action_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+
+      // If buyer registered by seller, show only that seller's products
+      // If independent buyer, show all products
+      let visibleProducts;
+      if (currentUser.data?.registered_by) {
+        visibleProducts = products.filter(p => p.status === 'active' && p.seller_id === currentUser.data.registered_by);
+      } else {
+        // Show all sellers' products for independent buyers
+        visibleProducts = products.filter(p => p.status === 'active');
+      }
+
+      return `
+        <div class="max-w-7xl mx-auto">
+          <div class="mb-6">
+            <h2 class="font-bold mb-2" style="color: ${textColor}; font-size: ${baseFont * 1.75}px;">🛍️ Browse Products (${visibleProducts.length})</h2>
+            ${currentUser.data?.registered_by ? `
+              <p style="color: ${textColor}80; font-size: ${baseFont * 0.875}px;">Showing products from your registered seller</p>
+            ` : `
+              <p style="color: ${textColor}80; font-size: ${baseFont * 0.875}px;">Showing all available products from all sellers</p>
+            `}
+          </div>
+          
+          ${visibleProducts.length === 0 ? `
+            <p style="color: ${textColor}80; font-size: ${baseFont * 1.125}px; text-align: center; padding: 4rem;">No products available yet</p>
+          ` : `
+            <div class="product-grid">
+              ${visibleProducts.map(product => {
+                const seller = allRecords.find(r => r.id === product.seller_id);
+                return `
+                  <div class="entity-card p-5 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 6px rgba(0,0,0,0.06); border-left-color: ${actionColor};">
+                    <div class="mb-3">
+                      <h3 class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">${product.product_brand}</h3>
+                      <p style="color: ${textColor}90; font-size: ${baseFont * 0.875}px; margin-top: 0.25rem;">${product.product_name}</p>
+                      ${product.product_grade ? `<p style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px;">Grade: ${product.product_grade}</p>` : ''}
+                    </div>
+                    
+                    <div class="p-3 rounded-lg mb-3" style="background: ${primaryColor}10;">
+                      <div class="flex justify-between items-center mb-2">
+                        <span style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px;">Price per Bag</span>
+                        <span class="font-bold" style="color: ${actionColor}; font-size: ${baseFont * 1.25}px;">$${product.price_per_unit}</span>
+                      </div>
+                      <div class="flex justify-between items-center">
+                        <span style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px;">Min. Order</span>
+                        <span class="font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.9375}px;">${product.minimum_order} bags</span>
+                      </div>
+                    </div>
+
+                    <div class="p-2 rounded mb-3" style="background: ${primaryColor}08;">
+                      <p style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px;">Seller: <span class="font-medium">${seller ? `${seller.name} (${seller.entity_type})` : 'Unknown'}</span></p>
+                    </div>
+
+                    <button 
+                      onclick="placeOrder('${product.id}')"
+                      class="w-full px-4 py-2 rounded-lg font-medium transition-all"
+                      style="background: ${actionColor}; color: white; font-size: ${baseFont * 0.9375}px;"
+                    >
+                      🛒 Order Now
+                    </button>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function placeOrder(productId) {
+      const product = allRecords.find(r => r.id === productId);
+      if (!product) return;
+
+      const availableTrucks = allRecords.filter(r => r.entity_type === 'truck_owner' && r.status === 'active');
+      const activeTrucks = allRecords.filter(r => r.type === 'order' && r.truck_id && r.delivery_status !== 'delivered');
+      const activeTruckIds = activeTrucks.map(o => o.truck_id);
+
+      const config = window.elementSdk?.config || defaultConfig;
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+
+      const truckOptions = availableTrucks.map(truck => {
+        const inUse = activeTruckIds.includes(truck.id);
+        return {
+          value: truck.id,
+          label: `${truck.truck_plate_number} - ${truck.truck_type} ($${truck.price_per_km}/km)${inUse ? ' [IN USE]' : ''}`,
+          disabled: inUse
+        };
+      });
+
+      currentModal = {
+        title: `Order: ${product.product_brand} ${product.product_name}`,
+        fields: [
+          { name: 'quantity', label: `Quantity (Min: ${product.minimum_order} bags)`, type: 'number', required: true, min: product.minimum_order, value: product.minimum_order },
+          { name: 'pickup_location', label: 'Pickup Location', type: 'text', required: true, placeholder: 'Where to pickup product', value: product.seller_name || '' },
+          { name: 'delivery_location', label: 'Delivery Location', type: 'text', required: true, placeholder: 'Where to deliver', value: currentUser.data?.location || '' },
+          { name: 'delivery_distance_km', label: 'Distance (km)', type: 'number', required: true, min: 1, step: '0.1', placeholder: 'Distance in km', help: 'Delivery cost will be calculated based on truck rate' },
+          { name: 'truck_id', label: 'Select Truck', type: 'select', required: true, options: truckOptions, help: 'Choose available truck for delivery' },
+          { name: 'payment_type', label: 'Payment Type', type: 'select', required: true, options: ['cash', 'credit'] }
+        ],
+        submitLabel: 'Place Order',
+        onSubmit: async (formData) => {
+          if (allRecords.length >= 999) {
+            showInlineMessage('Maximum limit reached.');
+            return;
+          }
+
+          const selectedTruck = allRecords.find(r => r.id === formData.truck_id);
+          if (!selectedTruck) {
+            showInlineMessage('Invalid truck selection.', 'error');
+            return;
+          }
+
+          const quantity = parseInt(formData.quantity);
+          const distance = parseFloat(formData.delivery_distance_km);
+          const totalAmount = quantity * product.price_per_unit;
+          const deliveryCost = distance * selectedTruck.price_per_km;
+          const finalAmount = totalAmount + deliveryCost;
+
+          let paidAmount = finalAmount;
+          let remainingAmount = 0;
+          let creditTerms = 'Full Payment';
+
+          if (formData.payment_type === 'credit') {
+            const creditPercent = currentUser.data?.credit_percentage || 70;
+            paidAmount = (finalAmount * creditPercent) / 100;
+            remainingAmount = finalAmount - paidAmount;
+            creditTerms = `${creditPercent}% upfront, ${100-creditPercent}% credit`;
+          }
+
+          const record = {
+            id: `order_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+            type: 'order',
+            buyer_id: currentUser.id,
+            buyer_name: currentUser.name,
+            seller_id: product.seller_id,
+            seller_name: product.seller_name,
+            seller_type: product.seller_type,
+            product_name: product.product_name,
+            product_brand: product.product_brand,
+            product_grade: product.product_grade || '',
+            quantity: quantity,
+            price_per_bag: product.price_per_unit,
+            total_amount: finalAmount,
+            paid_amount: paidAmount,
+            remaining_amount: remainingAmount,
+            payment_type: formData.payment_type,
+            payment_method: product.payment_method || 'Bank',
+            payment_number: product.payment_number || '',
+            credit_terms: creditTerms,
+            pickup_location: formData.pickup_location,
+            delivery_location: formData.delivery_location,
+            delivery_distance_km: distance,
+            delivery_cost: deliveryCost,
+            truck_id: selectedTruck.id,
+            truck_owner_id: selectedTruck.id,
+            truck_plate_number: selectedTruck.truck_plate_number,
+            truck_type: selectedTruck.truck_type,
+            price_per_km: selectedTruck.price_per_km,
+            admin_approved: false,
+            seller_approved: false,
+            payment_approved: false,
+            delivery_status: 'pending',
+            admin_commission: calculateAdminCommission(finalAmount),
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString()
+          };
+
+          isLoading = true;
+          renderApp();
+
+          const result = await window.dataSdk.create(record);
+
+          isLoading = false;
+
+          if (result.isOk) {
+            closeModal();
+            showInlineMessage('Order placed successfully! Awaiting approval.', 'success');
+            switchView('my_orders');
+          } else {
+            showInlineMessage(`Failed: ${result.error.message}`, 'error');
+            renderApp();
+          }
+        }
+      };
+
+      renderApp();
+    }
+
+    function addSellerProduct() {
+      currentModal = {
+        title: 'Add New Product',
+        fields: [
+          { name: 'product_brand', label: 'Brand Name', type: 'text', required: true, placeholder: 'e.g., Mbeya Cement' },
+          { name: 'product_name', label: 'Product Name', type: 'text', required: true, placeholder: 'e.g., Portland Cement' },
+          { name: 'product_type', label: 'Product Type', type: 'select', required: true, options: ['Cement', 'Steel Bars', 'Blocks', 'Sand', 'Gravel', 'Other'] },
+          { name: 'product_grade', label: 'Grade (for Cement)', type: 'select', options: ['None', '32.5', '42.5', '52.5'], help: 'Select cement grade if applicable' },
+          { name: 'price_per_unit', label: 'Price per Bag/Unit ($)', type: 'number', required: true, step: '0.01', min: '0', placeholder: '0.00' },
+          { name: 'payment_method', label: 'Payment Method', type: 'select', required: true, options: ['Bank', 'Mobile Money', 'Both'] },
+          { name: 'payment_number', label: 'Payment Number', type: 'text', required: true, placeholder: 'Bank account or mobile number' },
+          { name: 'status', label: 'Status', type: 'select', options: ['active', 'pending'] }
+        ],
+        submitLabel: 'Add Product',
+        onSubmit: async (formData) => {
+          if (allRecords.length >= 999) {
+            showInlineMessage('Maximum limit reached.');
+            return;
+          }
+
+          const seller = allRecords.find(r => r.id === currentUser.id);
+          const grade = formData.product_grade === 'None' ? '' : formData.product_grade;
+
+          const record = {
+            id: `product_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+            type: 'product',
+            seller_id: currentUser.id,
+            seller_name: seller.name,
+            seller_type: seller.entity_type,
+            company_id: seller.company_id || seller.id,
+            company_name: seller.company_name || seller.name,
+            product_brand: formData.product_brand,
+            product_name: formData.product_name,
+            product_grade: grade,
+            price_per_unit: parseFloat(formData.price_per_unit),
+            payment_method: formData.payment_method,
+            payment_number: formData.payment_number,
+            minimum_order: ORDER_MINIMUMS[seller.entity_type] || 10,
+            status: formData.status,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString()
+          };
+
+          isLoading = true;
+          renderApp();
+
+          const result = await window.dataSdk.create(record);
+
+          isLoading = false;
+
+          if (result.isOk) {
+            closeModal();
+            showInlineMessage('Product added successfully!', 'success');
+          } else {
+            showInlineMessage(`Failed: ${result.error.message}`, 'error');
+            renderApp();
+          }
+        }
+      };
+
+      renderApp();
+    }
+
+    function renderTruckOwners(config, truckOwners) {
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const surfaceColor = config.surface_color || defaultConfig.surface_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const actionColor = config.action_color || defaultConfig.action_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+
+      return `
+        <div class="max-w-6xl mx-auto">
+          <div class="flex items-center justify-between mb-6">
+            <h2 class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.75}px;">Truck Owners (${truckOwners.length})</h2>
+            ${currentUser.role === 'admin' ? `
+              <button 
+                onclick="registerTruckOwner()"
+                class="px-6 py-3 rounded-lg font-medium transition-all hover:shadow-md"
+                style="background: ${actionColor}; color: white; font-size: ${baseFont * 0.9375}px;"
+              >
+                + Register Truck Owner
+              </button>
+            ` : ''}
+          </div>
+
+          ${truckOwners.length === 0 ? `
+            <div class="text-center py-16">
+              <p style="color: ${textColor}80; font-size: ${baseFont * 1.125}px;">No truck owners registered yet</p>
+            </div>
+          ` : `
+            <div class="space-y-4">
+              ${truckOwners.map(truck => `
+                <div class="entity-card p-5 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 6px rgba(0,0,0,0.06); border-left-color: #f59e0b;">
+                  <div class="flex items-start justify-between">
+                    <div>
+                      <h3 class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">${truck.name}</h3>
+                      <p style="color: ${textColor}90; font-size: ${baseFont * 0.875}px; margin-top: 0.25rem;">👤 ${truck.username} | 📞 ${truck.contact}</p>
+                      ${truck.details ? `<p style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px; margin-top: 0.5rem;">${truck.details}</p>` : ''}
+                    </div>
+                  </div>
+                  ${currentUser.role === 'admin' ? `
+                    <div class="mt-4 flex gap-2">
+                      <button 
+                        onclick="editTruckOwner('${truck.id}')"
+                        class="px-4 py-2 rounded-lg font-medium transition-all"
+                        style="background: ${actionColor}20; color: ${actionColor}; font-size: ${baseFont * 0.875}px;"
+                      >
+                        ✏️ Edit
+                      </button>
+                      <button 
+                        onclick="deleteEntity('${truck.id}')"
+                        class="px-4 py-2 rounded-lg font-medium transition-all"
+                        style="background: #ef444420; color: #ef4444; font-size: ${baseFont * 0.875}px;"
+                      >
+                        🗑️ Delete
+                      </button>
+                    </div>
+                  ` : ''}
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function editTruckOwner(truckId) {
+      const truck = allRecords.find(r => r.id === truckId);
+      if (!truck) return;
+
+      currentModal = {
+        title: `Edit ${truck.name}`,
+        fields: [
+          { name: 'name', label: 'Owner Name', type: 'text', required: true, value: truck.name },
+          { name: 'username', label: 'Username', type: 'text', required: true, value: truck.username },
+          { name: 'password', label: 'Password', type: 'password', required: true, value: truck.password },
+          { name: 'contact', label: 'Phone Number', type: 'tel', required: true, value: truck.contact },
+          { name: 'location', label: 'Base Location', type: 'text', required: true, value: truck.location },
+          { name: 'nida_number', label: 'NIDA Number', type: 'text', required: true, value: truck.nida_number },
+          { name: 'truck_plate_number', label: 'Truck Plate Number', type: 'text', required: true, value: truck.truck_plate_number },
+          { name: 'truck_type', label: 'Truck Type & Capacity', type: 'text', required: true, value: truck.truck_type },
+          { name: 'price_per_km', label: 'Price per KM ($)', type: 'number', required: true, step: '0.01', min: '0', value: truck.price_per_km },
+          { name: 'payment_method', label: 'Payment Method', type: 'select', required: true, options: ['Bank', 'Mobile Money', 'Both'], value: truck.payment_method },
+          { name: 'payment_number', label: 'Payment Number', type: 'text', required: true, value: truck.payment_number },
+          { name: 'status', label: 'Status', type: 'select', options: ['active', 'pending'], value: truck.status }
+        ],
+        submitLabel: 'Update',
+        onSubmit: async (formData) => {
+          const details = `Truck: ${formData.truck_plate_number} | Type: ${formData.truck_type} | Rate: $${formData.price_per_km}/km | Payment: ${formData.payment_method} (${formData.payment_number})`;
+
+          const updatedTruck = {
+            ...truck,
+            name: formData.name,
+            username: formData.username,
+            password: formData.password,
+            contact: formData.contact,
+            location: formData.location,
+            nida_number: formData.nida_number,
+            truck_plate_number: formData.truck_plate_number,
+            truck_type: formData.truck_type,
+            price_per_km: parseFloat(formData.price_per_km),
+            payment_method: formData.payment_method,
+            payment_number: formData.payment_number,
+            status: formData.status,
+            details: details,
+            updated_at: new Date().toISOString()
+          };
+
+          isLoading = true;
+          renderApp();
+
+          const result = await window.dataSdk.update(updatedTruck);
+
+          isLoading = false;
+
+          if (result.isOk) {
+            closeModal();
+            showInlineMessage('Truck owner updated!', 'success');
+          } else {
+            showInlineMessage(`Failed: ${result.error.message}`, 'error');
+            renderApp();
+          }
+        }
+      };
+
+      renderApp();
+    }
+
+    function registerTruckOwner() {
+      currentModal = {
+        title: 'Register Truck Owner',
+        fields: [
+          { name: 'name', label: 'Owner Name', type: 'text', required: true },
+          { name: 'username', label: 'Username', type: 'text', required: true, autocomplete: 'off' },
+          { name: 'password', label: 'Password', type: 'password', required: true, autocomplete: 'new-password' },
+          { name: 'contact', label: 'Phone Number', type: 'tel', required: true, placeholder: '+255...' },
+          { name: 'location', label: 'Base Location', type: 'text', required: true },
+          { name: 'nida_number', label: 'NIDA Number', type: 'text', required: true },
+          { name: 'truck_plate_number', label: 'Truck Plate Number', type: 'text', required: true, placeholder: 'T123 ABC' },
+          { name: 'truck_type', label: 'Truck Type & Capacity', type: 'text', required: true, placeholder: '10-ton flatbed' },
+          { name: 'price_per_km', label: 'Price per KM ($)', type: 'number', required: true, step: '0.01', min: '0', value: '5.00' },
+          { name: 'payment_method', label: 'Payment Method', type: 'select', required: true, options: ['Bank', 'Mobile Money', 'Both'] },
+          { name: 'payment_number', label: 'Payment Number', type: 'text', required: true, placeholder: 'Bank account or mobile number' },
+          { name: 'status', label: 'Status', type: 'select', options: ['active', 'pending'] }
+        ],
+        submitLabel: 'Register',
+        onSubmit: async (formData) => {
+          if (allRecords.length >= 999) {
+            showInlineMessage('Maximum limit reached.');
+            return;
+          }
+
+          const existingUser = allRecords.find(r => r.username === formData.username);
+          if (existingUser) {
+            showInlineMessage('Username already exists.', 'error');
+            return;
+          }
+
+          const details = `Truck: ${formData.truck_plate_number} | Type: ${formData.truck_type} | Rate: $${formData.price_per_km}/km | Payment: ${formData.payment_method} (${formData.payment_number})`;
+
+          const record = {
+            id: `truck_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+            type: 'entity',
+            entity_type: 'truck_owner',
+            name: formData.name,
+            username: formData.username,
+            password: formData.password,
+            contact: formData.contact,
+            location: formData.location,
+            nida_number: formData.nida_number,
+            truck_plate_number: formData.truck_plate_number,
+            truck_type: formData.truck_type,
+            price_per_km: parseFloat(formData.price_per_km),
+            payment_method: formData.payment_method,
+            payment_number: formData.payment_number,
+            status: formData.status,
+            details: details,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString()
+          };
+
+          isLoading = true;
+          renderApp();
+
+          const result = await window.dataSdk.create(record);
+
+          isLoading = false;
+
+          if (result.isOk) {
+            closeModal();
+            showInlineMessage('Truck owner registered!', 'success');
+          } else {
+            showInlineMessage(`Failed: ${result.error.message}`, 'error');
+            renderApp();
+          }
+        }
+      };
+
+      renderApp();
+    }
+
+    function renderMyCustomers(config, allBuyers) {
+      const buyers = allBuyers.filter(b => b.registered_by === currentUser.id);
+      const orders = allRecords.filter(r => r.type === 'order');
+      
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const surfaceColor = config.surface_color || defaultConfig.surface_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const actionColor = config.action_color || defaultConfig.action_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+
+      return `
+        <div class="max-w-6xl mx-auto">
+          <div class="flex items-center justify-between mb-6">
+            <h2 class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.75}px;">My Customers (${buyers.length})</h2>
+            <button 
+              onclick="registerCustomerForSeller('${currentUser.id}', '${currentUser.role}')"
+              class="px-6 py-3 rounded-lg font-medium transition-all hover:shadow-md"
+              style="background: ${actionColor}; color: white; font-size: ${baseFont * 0.9375}px;"
+            >
+              + Register Customer
+            </button>
+          </div>
+
+          ${buyers.length === 0 ? `
+            <div class="text-center py-16">
+              <p style="color: ${textColor}80; font-size: ${baseFont * 1.125}px; margin-bottom: 1.5rem;">No customers registered yet</p>
+            </div>
+          ` : `
+            <div class="space-y-4">
+              ${buyers.map(buyer => {
+                const buyerOrders = orders.filter(o => o.buyer_id === buyer.id);
+                const totalSpent = buyerOrders.reduce((sum, o) => sum + (o.paid_amount || 0), 0);
+                const creditOwed = buyerOrders.reduce((sum, o) => sum + (o.remaining_amount || 0), 0);
+                
+                return `
+                  <div class="entity-card p-5 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 6px rgba(0,0,0,0.06); border-left-color: ${buyer.is_vip ? '#f59e0b' : '#3b82f6'};">
+                    <div class="flex items-start justify-between mb-4">
+                      <div>
+                        <div class="flex items-center gap-2">
+                          <h3 class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">${buyer.name}</h3>
+                          ${buyer.is_vip ? `<span class="badge" style="background: #f59e0b20; color: #f59e0b; font-size: ${baseFont * 0.75}px;">⭐ VIP</span>` : ''}
+                        </div>
+                        <p style="color: ${textColor}90; font-size: ${baseFont * 0.875}px; margin-top: 0.25rem;">👤 ${buyer.username} | 📞 ${buyer.contact}</p>
+                      </div>
+                    </div>
+                    
+                    <div class="grid grid-cols-4 gap-4 p-4 rounded-lg" style="background: ${primaryColor}10;">
+                      <div>
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Total Orders</p>
+                        <p class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">${buyerOrders.length}</p>
+                      </div>
+                      <div>
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Total Paid</p>
+                        <p class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">$${totalSpent.toFixed(2)}</p>
+                      </div>
+                      <div>
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Credit Owed</p>
+                        <p class="font-bold" style="color: ${creditOwed > 0 ? '#ef4444' : textColor}; font-size: ${baseFont * 1.125}px;">$${creditOwed.toFixed(2)}</p>
+                      </div>
+                      <div>
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Credit Terms</p>
+                        <p class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">${buyer.credit_percentage}%</p>
+                      </div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function registerCustomerForSeller(sellerId, sellerType) {
+      const seller = allRecords.find(r => r.id === sellerId);
+      
+      currentModal = {
+        title: `Register Customer for ${seller.name}`,
+        fields: [
+          { name: 'name', label: 'Customer Name', type: 'text', required: true },
+          { name: 'username', label: 'Username', type: 'text', required: true, autocomplete: 'off' },
+          { name: 'password', label: 'Password', type: 'password', required: true, autocomplete: 'new-password' },
+          { name: 'contact', label: 'Phone Number', type: 'tel', required: true, placeholder: '+255...' },
+          { name: 'location', label: 'Location', type: 'text', required: true },
+          { name: 'nida_number', label: 'NIDA Number', type: 'text', required: true },
+          { name: 'credit_percentage', label: 'Credit Terms (% upfront)', type: 'number', min: 0, max: 100, value: 70 },
+          { name: 'status', label: 'Status', type: 'select', options: ['active', 'pending'] }
+        ],
+        submitLabel: 'Register Customer',
+        onSubmit: async (formData) => {
+          if (allRecords.length >= 999) {
+            showInlineMessage('Maximum limit reached.');
+            return;
+          }
+          
+          const existingUser = allRecords.find(r => r.username === formData.username);
+          if (existingUser) {
+            showInlineMessage('Username already exists.', 'error');
+            return;
+          }
+          
+          const record = {
+            id: `buyer_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+            type: 'entity',
+            entity_type: 'buyer',
+            name: formData.name,
+            username: formData.username,
+            password: formData.password,
+            contact: formData.contact,
+            location: formData.location,
+            nida_number: formData.nida_number,
+            status: formData.status,
+            registered_by: sellerId,
+            registered_by_type: sellerType,
+            company_id: seller.company_id || sellerId,
+            company_name: seller.company_name || seller.name,
+            upline_seller_id: sellerId,
+            credit_percentage: parseInt(formData.credit_percentage),
+            total_orders: 0,
+            completed_orders: 0,
+            is_vip: false,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString()
+          };
+          
+          isLoading = true;
+          renderApp();
+          
+          const result = await window.dataSdk.create(record);
+          
+          isLoading = false;
+          
+          if (result.isOk) {
+            closeModal();
+            showInlineMessage(`Customer registered! Username: ${formData.username}`, 'success');
+          } else {
+            showInlineMessage(`Failed: ${result.error.message}`, 'error');
+            renderApp();
+          }
+        }
+      };
+      
+      renderApp();
+    }
+
+    function renderEntities(config, entities, entityType, entityLabel) {
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const surfaceColor = config.surface_color || defaultConfig.surface_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const actionColor = config.action_color || defaultConfig.action_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+      
+      const buyers = allRecords.filter(r => r.entity_type === 'buyer');
+      const orders = allRecords.filter(r => r.type === 'order');
+      
+      return `
+        <div class="max-w-6xl mx-auto">
+          <div class="flex items-center justify-between mb-6">
+            <h2 class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.75}px;">${entityLabel}s (${entities.length})</h2>
+            ${currentUser.role === 'admin' ? `
+              <button 
+                onclick="registerEntity('${entityType}')"
+                class="px-6 py-3 rounded-lg font-medium transition-all hover:shadow-md"
+                style="background: ${actionColor}; color: white; font-size: ${baseFont * 0.9375}px;"
+              >
+                + Register ${entityLabel}
+              </button>
+            ` : ''}
+          </div>
+
+          ${entities.length === 0 ? `
+            <div class="text-center py-16">
+              <p style="color: ${textColor}80; font-size: ${baseFont * 1.125}px; margin-bottom: 1.5rem;">No ${entityLabel.toLowerCase()}s registered yet</p>
+            </div>
+          ` : `
+            <div class="space-y-4">
+              ${entities.map(entity => {
+                const registeredBuyers = buyers.filter(b => b.registered_by === entity.id);
+                const entityOrders = orders.filter(o => o.seller_id === entity.id);
+                const totalSales = entityOrders.reduce((sum, o) => sum + (o.total_amount || 0), 0);
+                
+                return `
+                  <div class="entity-card p-5 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 6px rgba(0,0,0,0.06); border-left-color: ${entity.status === 'active' ? '#10b981' : '#f59e0b'};">
+                    <div class="flex items-start justify-between mb-4">
+                      <div>
+                        <h3 class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">${entity.name}</h3>
+                        <p style="color: ${textColor}90; font-size: ${baseFont * 0.875}px; margin-top: 0.25rem;">👤 ${entity.username} | 📍 ${entity.location} | 📞 ${entity.contact}</p>
+                        ${entity.company_name ? `<p style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px; margin-top: 0.25rem;">🏢 ${entity.company_name}</p>` : ''}
+                      </div>
+                      <div class="flex gap-2">
+                        <span class="badge" style="background: ${entity.status === 'active' ? '#10b981' : '#f59e0b'}20; color: ${entity.status === 'active' ? '#10b981' : '#f59e0b'}; font-size: ${baseFont * 0.8125}px;">
+                          ${entity.status}
+                        </span>
+                      </div>
+                    </div>
+                    
+                    <div class="grid grid-cols-3 gap-4 p-4 rounded-lg" style="background: ${primaryColor}10;">
+                      <div>
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Registered Customers</p>
+                        <p class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">${registeredBuyers.length}</p>
+                      </div>
+                      <div>
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Total Orders</p>
+                        <p class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">${entityOrders.length}</p>
+                      </div>
+                      <div>
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Total Sales</p>
+                        <p class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">$${totalSales.toFixed(2)}</p>
+                      </div>
+                    </div>
+                    
+                    ${currentUser.role === 'admin' ? `
+                      <div class="mt-4 flex gap-2">
+                        <button 
+                          onclick="editEntity('${entity.id}')"
+                          class="px-4 py-2 rounded-lg font-medium transition-all"
+                          style="background: ${actionColor}20; color: ${actionColor}; font-size: ${baseFont * 0.875}px;"
+                        >
+                          ✏️ Edit
+                        </button>
+                        <button 
+                          onclick="deleteEntity('${entity.id}')"
+                          class="px-4 py-2 rounded-lg font-medium transition-all"
+                          style="background: #ef444420; color: #ef4444; font-size: ${baseFont * 0.875}px;"
+                        >
+                          🗑️ Delete
+                        </button>
+                      </div>
+                    ` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function editEntity(entityId) {
+      const entity = allRecords.find(r => r.id === entityId);
+      if (!entity) return;
+
+      const fields = [
+        { name: 'name', label: 'Name / Company Name', type: 'text', required: true, value: entity.name },
+        { name: 'username', label: 'Username', type: 'text', required: true, value: entity.username },
+        { name: 'password', label: 'Password', type: 'password', required: true, value: entity.password },
+        { name: 'contact', label: 'Contact Number', type: 'tel', required: true, value: entity.contact },
+        { name: 'location', label: 'Location', type: 'text', required: true, value: entity.location },
+        { name: 'nida_number', label: 'NIDA Number', type: 'text', required: true, value: entity.nida_number },
+        { name: 'company_name', label: 'Company Name', type: 'text', value: entity.company_name || '' },
+        { name: 'status', label: 'Status', type: 'select', options: ['active', 'pending'], required: true, value: entity.status }
+      ];
+
+      currentModal = {
+        title: `Edit ${entity.name}`,
+        fields: fields,
+        submitLabel: 'Update',
+        onSubmit: async (formData) => {
+          const updatedEntity = {
+            ...entity,
+            name: formData.name,
+            username: formData.username,
+            password: formData.password,
+            contact: formData.contact,
+            location: formData.location,
+            nida_number: formData.nida_number,
+            company_name: formData.company_name || '',
+            status: formData.status,
+            updated_at: new Date().toISOString()
+          };
+
+          isLoading = true;
+          renderApp();
+
+          const result = await window.dataSdk.update(updatedEntity);
+
+          isLoading = false;
+
+          if (result.isOk) {
+            closeModal();
+            showInlineMessage('Updated successfully!', 'success');
+          } else {
+            showInlineMessage(`Failed: ${result.error.message}`, 'error');
+            renderApp();
+          }
+        }
+      };
+
+      renderApp();
+    }
+
+    async function deleteEntity(entityId) {
+      const entity = allRecords.find(r => r.id === entityId);
+      if (!entity) return;
+
+      const confirmed = await showConfirmDialog(`Delete ${entity.name}?`, 'This action cannot be undone.');
+      if (!confirmed) return;
+
+      isLoading = true;
+      renderApp();
+
+      const result = await window.dataSdk.delete(entity);
+
+      isLoading = false;
+
+      if (result.isOk) {
+        showInlineMessage('Deleted successfully!', 'success');
+      } else {
+        showInlineMessage(`Failed: ${result.error.message}`, 'error');
+      }
+
+      renderApp();
+    }
+
+    async function showConfirmDialog(title, message) {
+      return new Promise((resolve) => {
+        const config = window.elementSdk?.config || defaultConfig;
+        const primaryColor = config.primary_color || defaultConfig.primary_color;
+        const surfaceColor = config.surface_color || defaultConfig.surface_color;
+        const textColor = config.text_color || defaultConfig.text_color;
+        const actionColor = config.action_color || defaultConfig.action_color;
+        const secondaryActionColor = config.secondary_action_color || defaultConfig.secondary_action_color;
+        const baseFont = config.font_size || defaultConfig.font_size;
+
+        currentModal = {
+          title: title,
+          content: `
+            <div class="p-6">
+              <p style="color: ${textColor}; font-size: ${baseFont * 0.9375}px; margin-bottom: 1.5rem;">${message}</p>
+              <div class="flex gap-3">
+                <button 
+                  onclick="resolveConfirm(false)"
+                  class="flex-1 px-6 py-3 rounded-lg font-medium transition-all"
+                  style="background: ${secondaryActionColor}20; color: ${secondaryActionColor}; font-size: ${baseFont * 0.9375}px;"
+                >
+                  Cancel
+                </button>
+                <button 
+                  onclick="resolveConfirm(true)"
+                  class="flex-1 px-6 py-3 rounded-lg font-medium transition-all"
+                  style="background: #ef4444; color: white; font-size: ${baseFont * 0.9375}px;"
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          `
+        };
+
+        window.resolveConfirm = (result) => {
+          closeModal();
+          resolve(result);
+        };
+
+        renderApp();
+      });
+    }
+
+    function registerEntity(entityType) {
+      const titles = {
+        manufacturer: 'Register Manufacturer',
+        agent: 'Register Agent',
+        sub_agent: 'Register Sub-Agent'
+      };
+      
+      const fields = [
+        { name: 'name', label: 'Name / Company Name', type: 'text', required: true, placeholder: 'Enter name' },
+        { name: 'username', label: 'Username', type: 'text', required: true, placeholder: 'Create username', autocomplete: 'off' },
+        { name: 'password', label: 'Password', type: 'password', required: true, placeholder: 'Create password', autocomplete: 'new-password' },
+        { name: 'contact', label: 'Contact Number', type: 'tel', required: true, placeholder: '+255...' },
+        { name: 'location', label: 'Location / Operating Zone', type: 'text', required: true, placeholder: 'City, Region' },
+        { name: 'nida_number', label: 'NIDA Number', type: 'text', required: true, placeholder: 'NIDA number' },
+        { name: 'company_name', label: 'Company Name', type: 'text', placeholder: 'Company/Brand name' },
+        { name: 'status', label: 'Status', type: 'select', options: ['active', 'pending'], required: true }
+      ];
+      
+      currentModal = {
+        title: titles[entityType],
+        fields: fields,
+        submitLabel: 'Register',
+        onSubmit: async (formData) => {
+          if (allRecords.length >= 999) {
+            showInlineMessage('Maximum limit reached.');
+            return;
+          }
+          
+          const existingUser = allRecords.find(r => r.username === formData.username);
+          if (existingUser) {
+            showInlineMessage('Username already exists.', 'error');
+            return;
+          }
+          
+          const record = {
+            id: `${entityType}_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+            type: 'entity',
+            entity_type: entityType,
+            name: formData.name,
+            username: formData.username,
+            password: formData.password,
+            contact: formData.contact,
+            location: formData.location,
+            nida_number: formData.nida_number,
+            company_name: formData.company_name || '',
+            status: formData.status,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString()
+          };
+          
+          isLoading = true;
+          renderApp();
+          
+          const result = await window.dataSdk.create(record);
+          
+          isLoading = false;
+          
+          if (result.isOk) {
+            closeModal();
+            showInlineMessage(`${entityType} registered! Username: ${formData.username}`, 'success');
+          } else {
+            showInlineMessage(`Failed: ${result.error.message}`, 'error');
+            renderApp();
+          }
+        }
+      };
+      
+      renderApp();
+    }
+
+    function renderBuyers(config, buyers) {
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const surfaceColor = config.surface_color || defaultConfig.surface_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const actionColor = config.action_color || defaultConfig.action_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+      
+      const orders = allRecords.filter(r => r.type === 'order');
+      
+      return `
+        <div class="max-w-6xl mx-auto">
+          <h2 class="font-bold mb-6" style="color: ${textColor}; font-size: ${baseFont * 1.75}px;">All Buyers (${buyers.length})</h2>
+
+          ${buyers.length === 0 ? `
+            <div class="text-center py-16">
+              <p style="color: ${textColor}80; font-size: ${baseFont * 1.125}px;">No buyers registered yet</p>
+            </div>
+          ` : `
+            <div class="space-y-4">
+              ${buyers.map(buyer => {
+                const buyerOrders = orders.filter(o => o.buyer_id === buyer.id);
+                const completedOrders = buyerOrders.filter(o => o.delivery_status === 'delivered' && o.remaining_amount === 0);
+                const totalSpent = buyerOrders.reduce((sum, o) => sum + (o.paid_amount || 0), 0);
+                const creditOwed = buyerOrders.reduce((sum, o) => sum + (o.remaining_amount || 0), 0);
+                
+                const registeredBy = buyer.registered_by ? allRecords.find(r => r.id === buyer.registered_by) : null;
+                
+                return `
+                  <div class="entity-card p-5 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 6px rgba(0,0,0,0.06); border-left-color: ${buyer.is_vip ? '#f59e0b' : '#3b82f6'};">
+                    <div class="flex items-start justify-between mb-4">
+                      <div>
+                        <div class="flex items-center gap-2">
+                          <h3 class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">${buyer.name}</h3>
+                          ${buyer.is_vip ? `<span class="badge" style="background: #f59e0b20; color: #f59e0b; font-size: ${baseFont * 0.75}px;">⭐ VIP</span>` : ''}
+                        </div>
+                        <p style="color: ${textColor}90; font-size: ${baseFont * 0.875}px; margin-top: 0.25rem;">👤 ${buyer.username} | 📞 ${buyer.contact} | 📍 ${buyer.location}</p>
+                        ${registeredBy ? `
+                          <p style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px; margin-top: 0.25rem;">
+                            Registered by: ${registeredBy.name} (${registeredBy.entity_type})
+                          </p>
+                        ` : `
+                          <p style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px; margin-top: 0.25rem;">
+                            ✓ Independent buyer
+                          </p>
+                        `}
+                      </div>
+                    </div>
+                    
+                    <div class="grid grid-cols-4 gap-4 p-4 rounded-lg" style="background: ${primaryColor}10;">
+                      <div>
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Total Orders</p>
+                        <p class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">${buyerOrders.length}</p>
+                      </div>
+                      <div>
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Completed</p>
+                        <p class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">${completedOrders.length}</p>
+                      </div>
+                      <div>
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Total Spent</p>
+                        <p class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">$${totalSpent.toFixed(2)}</p>
+                      </div>
+                      <div>
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Credit Owed</p>
+                        <p class="font-bold" style="color: ${creditOwed > 0 ? '#ef4444' : textColor}; font-size: ${baseFont * 1.125}px;">$${creditOwed.toFixed(2)}</p>
+                      </div>
+                    </div>
+                    
+                    ${currentUser.role === 'admin' ? `
+                      <div class="mt-4 flex gap-2">
+                        <button 
+                          onclick="editBuyer('${buyer.id}')"
+                          class="px-4 py-2 rounded-lg font-medium transition-all"
+                          style="background: ${actionColor}20; color: ${actionColor}; font-size: ${baseFont * 0.875}px;"
+                        >
+                          ✏️ Edit
+                        </button>
+                        <button 
+                          onclick="deleteEntity('${buyer.id}')"
+                          class="px-4 py-2 rounded-lg font-medium transition-all"
+                          style="background: #ef444420; color: #ef4444; font-size: ${baseFont * 0.875}px;"
+                        >
+                          🗑️ Delete
+                        </button>
+                      </div>
+                    ` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function editBuyer(buyerId) {
+      const buyer = allRecords.find(r => r.id === buyerId);
+      if (!buyer) return;
+
+      const allSellers = allRecords.filter(r => 
+        r.entity_type === 'manufacturer' || 
+        r.entity_type === 'agent' || 
+        r.entity_type === 'sub_agent'
+      );
+
+      const sellerOptions = [{ value: '', label: 'None (Independent)' }].concat(
+        allSellers.map(s => ({ value: s.id, label: `${s.name} (${s.entity_type})` }))
+      );
+
+      const fields = [
+        { name: 'name', label: 'Customer Name', type: 'text', required: true, value: buyer.name },
+        { name: 'username', label: 'Username', type: 'text', required: true, value: buyer.username },
+        { name: 'password', label: 'Password', type: 'password', required: true, value: buyer.password },
+        { name: 'contact', label: 'Phone Number', type: 'tel', required: true, value: buyer.contact },
+        { name: 'location', label: 'Location', type: 'text', required: true, value: buyer.location },
+        { name: 'nida_number', label: 'NIDA Number', type: 'text', required: true, value: buyer.nida_number },
+        { name: 'registered_by', label: 'Registered By (Seller)', type: 'select', options: sellerOptions, value: buyer.registered_by || '' },
+        { name: 'credit_percentage', label: 'Credit Terms (% upfront)', type: 'number', min: 0, max: 100, value: buyer.credit_percentage || 70 },
+        { name: 'is_vip', label: 'VIP Status', type: 'select', options: [{ value: 'false', label: 'Regular' }, { value: 'true', label: 'VIP' }], value: buyer.is_vip ? 'true' : 'false' },
+        { name: 'status', label: 'Status', type: 'select', options: ['active', 'pending'], value: buyer.status }
+      ];
+
+      currentModal = {
+        title: `Edit ${buyer.name}`,
+        fields: fields,
+        submitLabel: 'Update',
+        onSubmit: async (formData) => {
+          const selectedSeller = formData.registered_by ? allRecords.find(r => r.id === formData.registered_by) : null;
+
+          const updatedBuyer = {
+            ...buyer,
+            name: formData.name,
+            username: formData.username,
+            password: formData.password,
+            contact: formData.contact,
+            location: formData.location,
+            nida_number: formData.nida_number,
+            registered_by: formData.registered_by || '',
+            registered_by_type: selectedSeller ? selectedSeller.entity_type : 'self',
+            company_id: selectedSeller ? (selectedSeller.company_id || selectedSeller.id) : '',
+            company_name: selectedSeller ? (selectedSeller.company_name || selectedSeller.name) : '',
+            upline_seller_id: formData.registered_by || '',
+            credit_percentage: parseInt(formData.credit_percentage),
+            is_vip: formData.is_vip === 'true',
+            status: formData.status,
+            updated_at: new Date().toISOString()
+          };
+
+          isLoading = true;
+          renderApp();
+
+          const result = await window.dataSdk.update(updatedBuyer);
+
+          isLoading = false;
+
+          if (result.isOk) {
+            closeModal();
+            showInlineMessage('Buyer updated successfully!', 'success');
+          } else {
+            showInlineMessage(`Failed: ${result.error.message}`, 'error');
+            renderApp();
+          }
+        }
+      };
+
+      renderApp();
+    }
+
+    function renderProducts(config, products) {
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const surfaceColor = config.surface_color || defaultConfig.surface_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+
+      return `
+        <div class="max-w-7xl mx-auto">
+          <h2 class="font-bold mb-6" style="color: ${textColor}; font-size: ${baseFont * 1.75}px;">All Products (${products.length})</h2>
+
+          ${products.length === 0 ? `
+            <p style="color: ${textColor}80; font-size: ${baseFont * 1.125}px; text-align: center; padding: 4rem;">No products available</p>
+          ` : `
+            <div class="product-grid">
+              ${products.map(product => {
+                const seller = allRecords.find(r => r.id === product.seller_id);
+                return `
+                  <div class="entity-card p-5 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 6px rgba(0,0,0,0.06); border-left-color: #3b82f6;">
+                    <h3 class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">${product.product_brand}</h3>
+                    <p style="color: ${textColor}90; font-size: ${baseFont * 0.875}px; margin-top: 0.25rem;">${product.product_name}</p>
+                    ${product.product_grade ? `<p style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px;">Grade: ${product.product_grade}</p>` : ''}
+                    
+                    <div class="mt-3 p-3 rounded-lg" style="background: ${primaryColor}10;">
+                      <p style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px;">Price: <span class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.0625}px;">$${product.price_per_unit}/bag</span></p>
+                      <p style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px; margin-top: 0.25rem;">Seller: ${seller ? seller.name : 'Unknown'}</p>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function renderOrders(config, orders) {
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const surfaceColor = config.surface_color || defaultConfig.surface_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const actionColor = config.action_color || defaultConfig.action_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+
+      // Filter orders based on user role
+      let visibleOrders = orders;
+      if (currentUser.role === 'manufacturer' || currentUser.role === 'agent' || currentUser.role === 'sub_agent') {
+        visibleOrders = orders.filter(o => o.seller_id === currentUser.id);
+      }
+
+      return `
+        <div class="max-w-6xl mx-auto">
+          <h2 class="font-bold mb-6" style="color: ${textColor}; font-size: ${baseFont * 1.75}px;">All Orders (${visibleOrders.length})</h2>
+          
+          ${visibleOrders.length === 0 ? `
+            <p style="color: ${textColor}80; font-size: ${baseFont * 1.125}px; text-align: center; padding: 4rem;">No orders yet</p>
+          ` : `
+            <div class="space-y-4">
+              ${visibleOrders.map(order => {
+                const truck = order.truck_id ? allRecords.find(r => r.id === order.truck_id) : null;
+                const statusColor = 
+                  order.delivery_status === 'delivered' && order.remaining_amount === 0 ? '#10b981' :
+                  order.delivery_status === 'in_transit' ? '#3b82f6' :
+                  order.admin_approved && order.seller_approved ? '#8b5cf6' : '#f59e0b';
+                
+                const needsApproval = !order.admin_approved || !order.seller_approved;
+                const canApprove = 
+                  (currentUser.role === 'admin' && !order.admin_approved) ||
+                  ((currentUser.role === 'manufacturer' || currentUser.role === 'agent' || currentUser.role === 'sub_agent') && 
+                   order.seller_id === currentUser.id && !order.seller_approved);
+                
+                return `
+                  <div class="p-5 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 6px rgba(0,0,0,0.06); border-left: 4px solid ${statusColor};">
+                    <div class="flex items-start justify-between mb-3">
+                      <div>
+                        <h3 class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">Order #${order.id.slice(-8)}</h3>
+                        <p style="color: ${textColor}90; font-size: ${baseFont * 0.875}px; margin-top: 0.25rem;">
+                          ${order.buyer_name} → ${order.product_brand} ${order.product_grade}
+                        </p>
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px; margin-top: 0.25rem;">
+                          ${order.quantity} bags @ $${order.price_per_bag}/bag | Distance: ${order.delivery_distance_km}km
+                        </p>
+                        ${truck ? `
+                          <p style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px; margin-top: 0.25rem;">
+                            🚚 ${truck.truck_plate_number} - ${truck.truck_type}
+                          </p>
+                        ` : ''}
+                      </div>
+                      <div class="text-right">
+                        <p class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.25}px;">$${order.total_amount.toFixed(2)}</p>
+                        <p style="color: ${textColor}70; font-size: ${baseFont * 0.75}px; margin-top: 0.25rem;">
+                          Delivery: $${order.delivery_cost.toFixed(2)}
+                        </p>
+                      </div>
+                    </div>
+                    
+                    <div class="grid grid-cols-3 gap-3 mb-3">
+                      <div class="p-2 rounded" style="background: ${primaryColor}10;">
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Payment</p>
+                        <p class="font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.875}px;">${order.payment_type}</p>
+                      </div>
+                      <div class="p-2 rounded" style="background: ${primaryColor}10;">
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Paid</p>
+                        <p class="font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.875}px;">$${order.paid_amount.toFixed(2)}</p>
+                      </div>
+                      <div class="p-2 rounded" style="background: ${primaryColor}10;">
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Remaining</p>
+                        <p class="font-medium" style="color: ${order.remaining_amount > 0 ? '#ef4444' : textColor}; font-size: ${baseFont * 0.875}px;">$${order.remaining_amount.toFixed(2)}</p>
+                      </div>
+                    </div>
+
+                    <div class="flex items-center gap-2 mb-3">
+                      <span class="badge" style="background: ${order.admin_approved ? '#10b981' : '#f59e0b'}20; color: ${order.admin_approved ? '#10b981' : '#f59e0b'}; font-size: ${baseFont * 0.8125}px;">
+                        ${order.admin_approved ? '✓ Admin Approved' : '⏳ Awaiting Admin'}
+                      </span>
+                      <span class="badge" style="background: ${order.seller_approved ? '#10b981' : '#f59e0b'}20; color: ${order.seller_approved ? '#10b981' : '#f59e0b'}; font-size: ${baseFont * 0.8125}px;">
+                        ${order.seller_approved ? '✓ Seller Approved' : '⏳ Awaiting Seller'}
+                      </span>
+                      <span class="badge" style="background: ${order.payment_approved ? '#10b981' : '#f59e0b'}20; color: ${order.payment_approved ? '#10b981' : '#f59e0b'}; font-size: ${baseFont * 0.8125}px;">
+                        ${order.payment_approved ? '✓ Payment Confirmed' : '⏳ Payment Pending'}
+                      </span>
+                    </div>
+
+                    ${canApprove || currentUser.role === 'admin' ? `
+                      <div class="flex gap-2">
+                        ${canApprove ? `
+                          <button 
+                            onclick="approveOrder('${order.id}')"
+                            class="px-4 py-2 rounded-lg font-medium transition-all"
+                            style="background: #10b98120; color: #10b981; font-size: ${baseFont * 0.875}px;"
+                          >
+                            ✓ Approve Order
+                          </button>
+                        ` : ''}
+                        ${currentUser.role === 'admin' && !order.payment_approved ? `
+                          <button 
+                            onclick="confirmPayment('${order.id}')"
+                            class="px-4 py-2 rounded-lg font-medium transition-all"
+                            style="background: #3b82f620; color: #3b82f6; font-size: ${baseFont * 0.875}px;"
+                          >
+                            💳 Confirm Payment
+                          </button>
+                        ` : ''}
+                        ${currentUser.role === 'admin' ? `
+                          <button 
+                            onclick="updateDeliveryStatus('${order.id}')"
+                            class="px-4 py-2 rounded-lg font-medium transition-all"
+                            style="background: ${actionColor}20; color: ${actionColor}; font-size: ${baseFont * 0.875}px;"
+                          >
+                            🚚 Update Delivery
+                          </button>
+                        ` : ''}
+                      </div>
+                    ` : ''}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    async function approveOrder(orderId) {
+      const order = allRecords.find(r => r.id === orderId);
+      if (!order) return;
+
+      let updatedOrder = { ...order };
+
+      if (currentUser.role === 'admin') {
+        updatedOrder.admin_approved = true;
+      } else if (order.seller_id === currentUser.id) {
+        updatedOrder.seller_approved = true;
+      }
+
+      updatedOrder.updated_at = new Date().toISOString();
+
+      isLoading = true;
+      renderApp();
+
+      const result = await window.dataSdk.update(updatedOrder);
+
+      isLoading = false;
+
+      if (result.isOk) {
+        showInlineMessage('Order approved successfully!', 'success');
+      } else {
+        showInlineMessage(`Failed: ${result.error.message}`, 'error');
+      }
+
+      renderApp();
+    }
+
+    async function confirmPayment(orderId) {
+      const order = allRecords.find(r => r.id === orderId);
+      if (!order) return;
+
+      const updatedOrder = {
+        ...order,
+        payment_approved: true,
+        updated_at: new Date().toISOString()
+      };
+
+      isLoading = true;
+      renderApp();
+
+      const result = await window.dataSdk.update(updatedOrder);
+
+      isLoading = false;
+
+      if (result.isOk) {
+        showInlineMessage('Payment confirmed!', 'success');
+      } else {
+        showInlineMessage(`Failed: ${result.error.message}`, 'error');
+      }
+
+      renderApp();
+    }
+
+    function updateDeliveryStatus(orderId) {
+      const order = allRecords.find(r => r.id === orderId);
+      if (!order) return;
+
+      currentModal = {
+        title: `Update Delivery Status - Order #${order.id.slice(-8)}`,
+        fields: [
+          { 
+            name: 'delivery_status', 
+            label: 'Delivery Status', 
+            type: 'select', 
+            required: true,
+            options: ['pending', 'confirmed', 'in_transit', 'delivered'],
+            value: order.delivery_status
+          }
+        ],
+        submitLabel: 'Update',
+        onSubmit: async (formData) => {
+          const updatedOrder = {
+            ...order,
+            delivery_status: formData.delivery_status,
+            updated_at: new Date().toISOString()
+          };
+
+          isLoading = true;
+          renderApp();
+
+          const result = await window.dataSdk.update(updatedOrder);
+
+          isLoading = false;
+
+          if (result.isOk) {
+            closeModal();
+            showInlineMessage('Delivery status updated!', 'success');
+          } else {
+            showInlineMessage(`Failed: ${result.error.message}`, 'error');
+            renderApp();
+          }
+        }
+      };
+
+      renderApp();
+    }
+
+    function renderMyOrders(config, allOrders) {
+      const orders = allOrders.filter(o => o.buyer_id === currentUser.id);
+      
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const surfaceColor = config.surface_color || defaultConfig.surface_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+
+      return `
+        <div class="max-w-6xl mx-auto">
+          <h2 class="font-bold mb-6" style="color: ${textColor}; font-size: ${baseFont * 1.75}px;">My Orders (${orders.length})</h2>
+          
+          ${orders.length === 0 ? `
+            <p style="color: ${textColor}80; font-size: ${baseFont * 1.125}px; text-align: center; padding: 4rem;">No orders placed yet</p>
+          ` : `
+            <div class="space-y-4">
+              ${orders.map(order => {
+                const statusColor = 
+                  order.delivery_status === 'delivered' && order.remaining_amount === 0 ? '#10b981' :
+                  order.delivery_status === 'in_transit' ? '#3b82f6' :
+                  order.admin_approved && order.seller_approved ? '#8b5cf6' : '#f59e0b';
+                
+                return `
+                  <div class="p-5 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 6px rgba(0,0,0,0.06); border-left: 4px solid ${statusColor};">
+                    <div class="flex items-start justify-between mb-3">
+                      <div>
+                        <h3 class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">Order #${order.id.slice(-8)}</h3>
+                        <p style="color: ${textColor}90; font-size: ${baseFont * 0.875}px; margin-top: 0.25rem;">
+                          ${order.product_brand} ${order.product_grade} - ${order.quantity} bags
+                        </p>
+                      </div>
+                      <div class="text-right">
+                        <p class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.25}px;">$${order.total_amount.toFixed(2)}</p>
+                      </div>
+                    </div>
+                    
+                    <div class="grid grid-cols-3 gap-3 mb-3">
+                      <div class="p-2 rounded" style="background: ${primaryColor}10;">
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Payment Type</p>
+                        <p class="font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.875}px;">${order.payment_type}</p>
+                      </div>
+                      <div class="p-2 rounded" style="background: ${primaryColor}10;">
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Paid</p>
+                        <p class="font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.875}px;">$${order.paid_amount.toFixed(2)}</p>
+                      </div>
+                      <div class="p-2 rounded" style="background: ${primaryColor}10;">
+                        <p style="color: ${textColor}80; font-size: ${baseFont * 0.75}px;">Remaining</p>
+                        <p class="font-medium" style="color: ${order.remaining_amount > 0 ? '#ef4444' : textColor}; font-size: ${baseFont * 0.875}px;">$${order.remaining_amount.toFixed(2)}</p>
+                      </div>
+                    </div>
+                    
+                    <div class="flex items-center gap-2">
+                      <span class="badge" style="background: ${order.admin_approved ? '#10b981' : '#f59e0b'}20; color: ${order.admin_approved ? '#10b981' : '#f59e0b'}; font-size: ${baseFont * 0.8125}px;">
+                        ${order.admin_approved ? '✓ Approved' : '⏳ Pending Approval'}
+                      </span>
+                      <span class="badge" style="background: ${order.delivery_status === 'delivered' ? '#10b981' : '#3b82f6'}20; color: ${order.delivery_status === 'delivered' ? '#10b981' : '#3b82f6'}; font-size: ${baseFont * 0.8125}px;">
+                        ${order.delivery_status || 'Pending'}
+                      </span>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function renderPayments(config, payments) {
+      return '<div class="max-w-6xl mx-auto"><h2 class="font-bold mb-6">Payments</h2><p>Payment tracking coming soon</p></div>';
+    }
+
+    function renderDeliveryRequests(config, orders) {
+      const deliveries = orders.filter(o => o.admin_approved && o.seller_approved);
+      
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const surfaceColor = config.surface_color || defaultConfig.surface_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+
+      return `
+        <div class="max-w-6xl mx-auto">
+          <h2 class="font-bold mb-6" style="color: ${textColor}; font-size: ${baseFont * 1.75}px;">Delivery Requests (${deliveries.length})</h2>
+          
+          ${deliveries.length === 0 ? `
+            <p style="color: ${textColor}80; font-size: ${baseFont * 1.125}px; text-align: center; padding: 4rem;">No deliveries available</p>
+          ` : `
+            <div class="space-y-4">
+              ${deliveries.map(order => `
+                <div class="p-5 rounded-xl" style="background: ${surfaceColor}; box-shadow: 0 2px 6px rgba(0,0,0,0.06);">
+                  <h3 class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.125}px;">Order #${order.id.slice(-8)}</h3>
+                  <p style="color: ${textColor}90; font-size: ${baseFont * 0.875}px; margin-top: 0.25rem;">
+                    📦 ${order.quantity} bags ${order.product_brand} to ${order.buyer_name}
+                  </p>
+                  <p style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px; margin-top: 0.5rem;">
+                    📍 ${order.pickup_location} → ${order.delivery_location} (${order.delivery_distance_km}km)
+                  </p>
+                  <p style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px; margin-top: 0.25rem;">
+                    💰 Delivery Cost: $${order.delivery_cost.toFixed(2)}
+                  </p>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function renderModal(config) {
+      if (!currentModal) return '';
+      
+      const primaryColor = config.primary_color || defaultConfig.primary_color;
+      const surfaceColor = config.surface_color || defaultConfig.surface_color;
+      const textColor = config.text_color || defaultConfig.text_color;
+      const actionColor = config.action_color || defaultConfig.action_color;
+      const secondaryActionColor = config.secondary_action_color || defaultConfig.secondary_action_color;
+      const baseFont = config.font_size || defaultConfig.font_size;
+      
+      return `
+        <div class="modal-backdrop fixed inset-0 flex items-center justify-center z-50" style="background: rgba(0,0,0,0.5);" onclick="if(event.target === this) closeModal()">
+          <div class="w-full max-w-2xl mx-4 rounded-2xl" style="background: ${surfaceColor}; box-shadow: 0 20px 60px rgba(0,0,0,0.3); max-height: 90%; overflow-y: auto;">
+            <div class="p-6 border-b" style="border-color: ${primaryColor}20;">
+              <div class="flex items-center justify-between">
+                <h2 class="font-bold" style="color: ${textColor}; font-size: ${baseFont * 1.5}px;">${currentModal.title}</h2>
+                <button 
+                  onclick="closeModal()"
+                  class="w-8 h-8 rounded-full flex items-center justify-center transition-all"
+                  style="background: ${primaryColor}15; color: ${textColor}; font-size: ${baseFont * 1.25}px;"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+            
+            ${currentModal.content ? currentModal.content : `
+              <form id="modalForm" class="p-6 space-y-4" onsubmit="submitModalForm(event)">
+                ${currentModal.fields.map(field => `
+                  <div>
+                    <label for="${field.name}" class="block mb-2 font-medium" style="color: ${textColor}; font-size: ${baseFont * 0.9375}px;">
+                      ${field.label}
+                    </label>
+                    ${field.type === 'textarea' ? `
+                      <textarea 
+                        name="${field.name}"
+                        id="${field.name}"
+                        rows="3"
+                        ${field.required ? 'required' : ''}
+                        class="w-full px-4 py-3 rounded-lg border-2 transition-all focus:outline-none"
+                        style="background: ${surfaceColor}; border-color: ${primaryColor}30; color: ${textColor}; font-size: ${baseFont * 0.9375}px;"
+                        placeholder="${field.placeholder || ''}"
+                      ></textarea>
+                    ` : field.type === 'select' ? `
+                      <select 
+                        name="${field.name}"
+                        id="${field.name}"
+                        ${field.required ? 'required' : ''}
+                        class="w-full px-4 py-3 rounded-lg border-2 transition-all focus:outline-none"
+                        style="background: ${surfaceColor}; border-color: ${primaryColor}30; color: ${textColor}; font-size: ${baseFont * 0.9375}px;"
+                      >
+                        ${field.options.map(opt => `<option value="${opt.value || opt}">${opt.label || opt}</option>`).join('')}
+                      </select>
+                    ` : `
+                      <input 
+                        type="${field.type || 'text'}"
+                        name="${field.name}"
+                        id="${field.name}"
+                        ${field.required ? 'required' : ''}
+                        ${field.min !== undefined ? `min="${field.min}"` : ''}
+                        ${field.max !== undefined ? `max="${field.max}"` : ''}
+                        ${field.step !== undefined ? `step="${field.step}"` : ''}
+                        ${field.value !== undefined ? `value="${field.value}"` : ''}
+                        ${field.autocomplete ? `autocomplete="${field.autocomplete}"` : ''}
+                        class="w-full px-4 py-3 rounded-lg border-2 transition-all focus:outline-none"
+                        style="background: ${surfaceColor}; border-color: ${primaryColor}30; color: ${textColor}; font-size: ${baseFont * 0.9375}px;"
+                        placeholder="${field.placeholder || ''}"
+                      />
+                    `}
+                    ${field.help ? `<p style="color: ${textColor}80; font-size: ${baseFont * 0.8125}px; margin-top: 0.5rem;">${field.help}</p>` : ''}
+                  </div>
+                `).join('')}
+                
+                <div class="flex gap-3 pt-4">
+                  <button 
+                    type="button"
+                    onclick="closeModal()"
+                    class="flex-1 px-6 py-3 rounded-lg font-medium transition-all"
+                    style="background: ${secondaryActionColor}20; color: ${secondaryActionColor}; font-size: ${baseFont * 0.9375}px;"
+                    ${isLoading ? 'disabled' : ''}
+                  >
+                    Cancel
+                  </button>
+                  <button 
+                    type="submit"
+                    class="flex-1 px-6 py-3 rounded-lg font-medium transition-all flex items-center justify-center gap-2"
+                    style="background: ${actionColor}; color: white; font-size: ${baseFont * 0.9375}px;"
+                    ${isLoading ? 'disabled style="opacity: 0.7;"' : ''}
+                  >
+                    ${isLoading ? '<div class="loading-spinner"></div>' : currentModal.submitLabel || 'Submit'}
+                  </button>
+                </div>
+              </form>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    function switchView(view) {
+      currentView = view;
+      renderApp();
+    }
+
+    function showInlineMessage(message, type = 'info') {
+      const config = window.elementSdk?.config || defaultConfig;
+      const overlay = document.createElement('div');
+      overlay.style.cssText = `
+        position: fixed;
+        top: 20px;
+        right: 20px;
+        background: ${type === 'success' ? '#10b981' : type === 'error' ? '#ef4444' : config.primary_color || defaultConfig.primary_color};
+        color: white;
+        padding: 1rem 1.5rem;
+        border-radius: 0.75rem;
+        box-shadow: 0 10px 25px rgba(0,0,0,0.2);
+        z-index: 9999;
+        font-size: ${(config.font_size || defaultConfig.font_size) * 0.9375}px;
+        max-width: 400px;
+      `;
+      overlay.textContent = message;
+      document.body.appendChild(overlay);
+      
+      setTimeout(() => {
+        overlay.remove();
+      }, 4000);
+    }
+
+    function closeModal() {
+      currentModal = null;
+      renderApp();
+    }
+
+    async function submitModalForm(event) {
+      event.preventDefault();
+      
+      const formData = new FormData(event.target);
+      const data = Object.fromEntries(formData.entries());
+      
+      if (currentModal && currentModal.onSubmit) {
+        await currentModal.onSubmit(data);
+      }
+    }
+
+    async function init() {
+      const initResult = await window.dataSdk.init(dataHandler);
+      if (!initResult.isOk) {
+        console.error("Failed to initialize data SDK");
+        return;
+      }
+
+      // Create admin account if it doesn't exist
+      const adminExists = allRecords.find(r => r.entity_type === 'admin');
+      if (!adminExists && allRecords.length < 999) {
+        const adminRecord = {
+          id: `admin_${Date.now()}`,
+          type: 'entity',
+          entity_type: 'admin',
+          name: 'System Admin',
+          username: 'admin',
+          password: 'admin123',
+          contact: '',
+          location: '',
+          nida_number: '',
+          status: 'active',
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString()
+        };
+        await window.dataSdk.create(adminRecord);
+      }
+      
+      if (window.elementSdk) {
+        await window.elementSdk.init({
+          defaultConfig,
+          onConfigChange,
+          mapToCapabilities: (config) => ({
+            recolorables: [
+              {
+                get: () => config.primary_color || defaultConfig.primary_color,
+                set: (value) => {
+                  config.primary_color = value;
+                  window.elementSdk.setConfig({ primary_color: value });
+                }
+              },
+              {
+                get: () => config.surface_color || defaultConfig.surface_color,
+                set: (value) => {
+                  config.surface_color = value;
+                  window.elementSdk.setConfig({ surface_color: value });
+                }
+              },
+              {
+                get: () => config.text_color || defaultConfig.text_color,
+                set: (value) => {
+                  config.text_color = value;
+                  window.elementSdk.setConfig({ text_color: value });
+                }
+              },
+              {
+                get: () => config.action_color || defaultConfig.action_color,
+                set: (value) => {
+                  config.action_color = value;
+                  window.elementSdk.setConfig({ action_color: value });
+                }
+              },
+              {
+                get: () => config.secondary_action_color || defaultConfig.secondary_action_color,
+                set: (value) => {
+                  config.secondary_action_color = value;
+                  window.elementSdk.setConfig({ secondary_action_color: value });
+                }
+              }
+            ],
+            borderables: [],
+            fontEditable: {
+              get: () => config.font_family || defaultConfig.font_family,
+              set: (value) => {
+                config.font_family = value;
+                window.elementSdk.setConfig({ font_family: value });
+              }
+            },
+            fontSizeable: {
+              get: () => config.font_size || defaultConfig.font_size,
+              set: (value) => {
+                config.font_size = value;
+                window.elementSdk.setConfig({ font_size: value });
+              }
+            }
+          }),
+          mapToEditPanelValues: (config) => new Map([
+            ["platform_title", config.platform_title || defaultConfig.platform_title],
+            ["platform_tagline", config.platform_tagline || defaultConfig.platform_tagline],
+            ["overview_label", config.overview_label || defaultConfig.overview_label],
+            ["activity_label", config.activity_label || defaultConfig.activity_label]
+          ])
+        });
+      }
+      
+      renderApp();
+    }
+
+    init();
+  </script>
+ <script>(function(){function c(){var b=a.contentDocument||a.contentWindow.document;if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'9b99cc66a034dea2',t:'MTc2NzY4NzY1MC4wMDAwMDA='};var a=document.createElement('script');a.nonce='';a.src='/cdn-cgi/challenge-platform/scripts/jsd/main.js';document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+</html>
